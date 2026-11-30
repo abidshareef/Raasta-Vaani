@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import './App.css'
 
 type Language = 'en' | 'hi' | 'te'
@@ -28,7 +28,7 @@ const copy = {
     start: 'Start a breakdown report',
     language: 'Language',
     demo: 'Try sample details',
-    empty: 'Start a workflow to collect the details for your breakdown.',
+    empty: 'Enter the breakdown details, or use the microphone beside a field. We will validate everything before asking you to confirm.',
     fields: ['Existing vehicle', 'Replacement vehicle', 'E-Way Bill number', 'Breakdown location', 'Breakdown reason', 'Remaining distance (km)'],
     save: 'Save details',
     listen: 'Speak',
@@ -52,6 +52,8 @@ const copy = {
     status: 'Workflow status',
     messages: 'Conversation',
     microphoneDenied: 'Microphone access was not available. You can continue by typing.',
+    saveBeforeConfirm: 'Save your edits before confirming these details.',
+    saveBeforeAuthorize: 'Details changed after confirmation. Save and confirm them again before authorization.',
   },
   hi: {
     title: 'आपकी यात्रा फिर से सही राह पर।',
@@ -59,7 +61,7 @@ const copy = {
     start: 'ब्रेकडाउन रिपोर्ट शुरू करें',
     language: 'भाषा',
     demo: 'नमूना जानकारी भरें',
-    empty: 'ब्रेकडाउन की जानकारी दर्ज करने के लिए प्रक्रिया शुरू करें।',
+    empty: 'ब्रेकडाउन की जानकारी भरें या फ़ील्ड के पास माइक्रोफ़ोन दबाएँ। पुष्टि से पहले हम जानकारी जाँचेंगे।',
     fields: ['मौजूदा वाहन', 'बदली वाहन', 'ई-वे बिल नंबर', 'ब्रेकडाउन का स्थान', 'ब्रेकडाउन का कारण', 'बाकी दूरी (किमी)'],
     save: 'जानकारी सहेजें',
     listen: 'बोलें',
@@ -83,6 +85,8 @@ const copy = {
     status: 'प्रक्रिया की स्थिति',
     messages: 'बातचीत',
     microphoneDenied: 'माइक्रोफ़ोन उपलब्ध नहीं है। आप टाइप करके जारी रख सकते हैं।',
+    saveBeforeConfirm: 'पुष्टि करने से पहले बदलाव सहेजें।',
+    saveBeforeAuthorize: 'पुष्टि के बाद जानकारी बदली है। अनुमति देने से पहले दोबारा सहेजें और पुष्टि करें।',
   },
   te: {
     title: 'మీ ప్రయాణం మళ్లీ సరైన దారిలో.',
@@ -90,7 +94,7 @@ const copy = {
     start: 'బ్రేక్‌డౌన్ నివేదిక ప్రారంభించండి',
     language: 'భాష',
     demo: 'నమూనా వివరాలు నింపండి',
-    empty: 'బ్రేక్‌డౌన్ వివరాలను సేకరించడానికి ప్రక్రియను ప్రారంభించండి.',
+    empty: 'బ్రేక్‌డౌన్ వివరాలు నమోదు చేయండి లేదా ఫీల్డ్ పక్కన ఉన్న మైక్రోఫోన్‌ను ఉపయోగించండి. నిర్ధారణకు ముందు వివరాలను తనిఖీ చేస్తాం.',
     fields: ['ప్రస్తుత వాహనం', 'ప్రత్యామ్నాయ వాహనం', 'ఈ-వే బిల్ నంబర్', 'బ్రేక్‌డౌన్ స్థలం', 'బ్రేక్‌డౌన్ కారణం', 'మిగిలిన దూరం (కి.మీ.)'],
     save: 'వివరాలు సేవ్ చేయండి',
     listen: 'మాట్లాడండి',
@@ -114,6 +118,8 @@ const copy = {
     status: 'ప్రక్రియ స్థితి',
     messages: 'సంభాషణ',
     microphoneDenied: 'మైక్రోఫోన్ అందుబాటులో లేదు. టైప్ చేసి కొనసాగించవచ్చు.',
+    saveBeforeConfirm: 'నిర్ధారించే ముందు మీ మార్పులను సేవ్ చేయండి.',
+    saveBeforeAuthorize: 'నిర్ధారణ తర్వాత వివరాలు మారాయి. అనుమతించే ముందు మళ్లీ సేవ్ చేసి నిర్ధారించండి.',
   },
 } as const
 
@@ -154,6 +160,7 @@ function App() {
   const [caseId, setCaseId] = useState('')
   const [workflowState, setWorkflowState] = useState('')
   const [form, setForm] = useState<Fields>(emptyFields)
+  const [savedFields, setSavedFields] = useState<Fields | null>(null)
   const [messages, setMessages] = useState<Message[]>([])
   const [transaction, setTransaction] = useState<{ report_url: string; simulation_reference: string } | null>(null)
   const [validationErrors, setValidationErrors] = useState<string[]>([])
@@ -163,11 +170,14 @@ function App() {
   const [listening, setListening] = useState<FieldKey | null>(null)
   const [tab, setTab] = useState<'driver' | 'fleet'>('driver')
   const [dashboard, setDashboard] = useState<Record<string, unknown> | null>(null)
+  const executionKey = useRef<string | null>(null)
   const t = copy[language]
+  const formChanged = savedFields !== null && fieldOrder.some((field) => form[field] !== savedFields[field])
 
   const startWorkflow = async () => {
     setBusy(true)
     setError('')
+    executionKey.current = null
     try {
       const session = await api<{ session_id: string }>('/sessions', {
         method: 'POST',
@@ -209,6 +219,12 @@ function App() {
       }
       const workflow = await api<Record<string, unknown>>('/workflows/' + caseId)
       const validation = await api<{ valid: boolean; errors: string[] }>('/workflows/' + caseId + '/validate', { method: 'POST' })
+      const currentFields = Object.fromEntries(fieldOrder.map((field) => [
+        field,
+        workflow[field] === null || workflow[field] === undefined ? '' : String(workflow[field]),
+      ])) as Fields
+      setForm(currentFields)
+      setSavedFields(currentFields)
       setWorkflowState(String(workflow.current_state))
       setValidationErrors(validation.errors)
       setMessages((items) => [
@@ -252,6 +268,7 @@ function App() {
       })
       setWorkflowState(result.state)
       setNotice('')
+      setSavedFields(null)
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : 'Unable to edit details.')
     } finally {
@@ -263,9 +280,10 @@ function App() {
     setBusy(true)
     setError('')
     try {
+      executionKey.current ??= crypto.randomUUID()
       const result = await api<{ report_url: string; simulation_reference: string; status: string }>('/workflows/' + caseId + '/execute-simulation', {
         method: 'POST',
-        headers: { 'Idempotency-Key': crypto.randomUUID() },
+        headers: { 'Idempotency-Key': executionKey.current },
         body: JSON.stringify({ action_type: 'PART_B_UPDATE', user_confirmation: true, confirmation_timestamp: new Date().toISOString() }),
       })
       setTransaction(result)
@@ -346,9 +364,11 @@ function App() {
     setCaseId('')
     setWorkflowState('')
     setForm(emptyFields)
+    setSavedFields(null)
     setMessages([])
     setTransaction(null)
     setValidationErrors([])
+    executionKey.current = null
     setNotice('')
     setTab('driver')
   }
@@ -456,12 +476,12 @@ function App() {
                 </div>
                 {validationErrors.length > 0 && <p className="error-message" role="alert">{validationErrors.join('. ')}</p>}
                 {workflowState === 'AWAITING_USER_CONFIRMATION' && validationErrors.length === 0 && <div className="confirmation-box">
-                  <p>{t.simulated}</p>
-                  <div className="confirmation-actions"><button className="text-button" disabled={busy} onClick={editDetails}>Edit details</button><button className="primary-button" disabled={busy} onClick={confirmDetails}>{t.confirm}</button></div>
+                  <p>{formChanged ? t.saveBeforeConfirm : t.simulated}</p>
+                  <div className="confirmation-actions"><button className="text-button" disabled={busy} onClick={editDetails}>Edit details</button>{!formChanged && <button className="primary-button" disabled={busy} onClick={confirmDetails}>{t.confirm}</button>}</div>
                 </div>}
                 {workflowState === 'READY_FOR_SIMULATION' && <div className="confirmation-box">
-                  <p>{t.simulated}</p>
-                  <button className="primary-button" disabled={busy} onClick={execute}>{t.authorize}</button>
+                  <p>{formChanged ? t.saveBeforeAuthorize : t.simulated}</p>
+                  {!formChanged && <button className="primary-button" disabled={busy} onClick={execute}>{t.authorize}</button>}
                 </div>}
                 {workflowState !== 'COMPLETED' && workflowState !== 'CANCELLED' && <button className="cancel-button" disabled={busy} onClick={cancel}>{t.cancel}</button>}
               </section>
@@ -479,6 +499,7 @@ function App() {
               </aside>
             </div>
           )}
+          {workflowState === 'CANCELLED' && <div className="start-card restart-card"><div><p className="eyebrow">WORKFLOW CANCELLED</p><h2>Start a new breakdown report</h2></div><button className="primary-button" onClick={newWorkflow}>{t.newWorkflow}<span aria-hidden="true">→</span></button></div>}
         </section>
       )}
       <footer className="footer"><span>RaastaVaani</span><span>Prototype only · No live GSTN integration</span></footer>

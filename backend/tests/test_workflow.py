@@ -71,8 +71,17 @@ def test_requires_confirmation_and_prevents_duplicate_execution(tmp_path, monkey
             headers=headers,
             json=request,
         )
+        stale_retry = client.post(
+            f"/api/v1/workflows/{case_id}/execute-simulation",
+            headers=headers,
+            json={
+                "user_confirmation": True,
+                "confirmation_timestamp": "2000-01-01T00:00:00Z",
+            },
+        )
         assert first.status_code == 200
         assert second.json()["transaction_id"] == first.json()["transaction_id"]
+        assert stale_retry.json()["transaction_id"] == first.json()["transaction_id"]
         assert first.json()["status"] == "SIMULATED"
 
         pdf = client.get(first.json()["report_url"])

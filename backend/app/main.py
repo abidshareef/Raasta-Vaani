@@ -1,5 +1,6 @@
 import io
 import json
+import math
 import os
 import re
 import sqlite3
@@ -193,7 +194,7 @@ def extract_entities(text: str, field: str | None = None) -> dict[str, str | flo
         elif field == "ewb_number":
             entities[field] = re.sub(r"\D", "", source)
         elif field == "remaining_distance_km":
-            match = re.search(r"-?\d+(?:[.,]\d+)?", source)
+            match = re.search(r"-?\d{1,12}(?:[.,]\d{1,3})?", source)
             if match:
                 entities[field] = float(match.group().replace(",", "."))
         else:
@@ -214,7 +215,10 @@ def extract_entities(text: str, field: str | None = None) -> dict[str, str | flo
         entities["ewb_number"] = ewb_match.group()
 
     distance_match = re.search(
-        r"(-?\d+(?:[.,]\d+)?)\s*(?:km|kilomet(?:er|re)s?)\b", source, re.IGNORECASE
+        r"(-?\d{1,12}(?:[.,]\d{1,3})?)\s{0,10}"
+        r"(?:km|kms|kilometers|kilometres)\b",
+        source,
+        re.IGNORECASE,
     )
     if distance_match and "remaining_distance_km" not in entities:
         entities["remaining_distance_km"] = float(
@@ -262,8 +266,15 @@ def validate_case(case: sqlite3.Row | dict) -> dict:
     if case["ewb_number"] and not re.fullmatch(r"\d{12}", case["ewb_number"]):
         errors.append("E-Way Bill number must contain 12 digits")
     distance = case["remaining_distance_km"]
-    if distance is not None and distance < 0:
-        errors.append("Remaining distance cannot be negative")
+    if distance is not None:
+        try:
+            numeric_distance = float(distance)
+            if not math.isfinite(numeric_distance):
+                raise ValueError
+            if numeric_distance < 0:
+                errors.append("Remaining distance cannot be negative")
+        except (TypeError, ValueError):
+            errors.append("Remaining distance must be a valid number")
     return {
         "valid": not errors,
         "errors": errors,
@@ -660,13 +671,24 @@ def confirm_workflow(case_id: str, request: ConfirmRequest) -> dict:
             invalid = set(request.corrections) - set(FIELDS)
             if invalid:
                 raise HTTPException(422, "Unknown correction field")
-            for field, value in request.corrections.items():
+            corrections = dict(request.corrections)
+            for field, value in corrections.items():
                 if field in ("existing_vehicle_number", "replacement_vehicle_number"):
-                    value = normalize_vehicle(value)
-                connection.execute(
-                    f"UPDATE workflow_cases SET {field} = ? WHERE id = ?",
-                    (value, case_id),
-                )
+                    corrections[field] = normalize_vehicle(value)
+                elif field == "remaining_distance_km":
+                    try:
+                        numeric_distance = float(value)
+                    except ValueError as error:
+                        raise HTTPException(422, "Remaining distance must be a valid number") from error
+                    if not math.isfinite(numeric_distance) or numeric_distance < 0:
+                        raise HTTPException(422, "Remaining distance must be nonnegative")
+                    corrections[field] = numeric_distance
+            connection.execute(
+                """UPDATE workflow_cases SET existing_vehicle_number = ?,
+                   replacement_vehicle_number = ?, ewb_number = ?, location = ?,
+                   breakdown_reason = ?, remaining_distance_km = ? WHERE id = ?""",
+                tuple(corrections.get(field, case[field]) for field in FIELDS) + (case_id,),
+            )
             case = connection.execute(
                 "SELECT * FROM workflow_cases WHERE id = ?", (case_id,)
             ).fetchone()
