@@ -1,0 +1,37 @@
+services:
+  backend:
+    build:
+      context: ./backend
+    environment:
+      DATABASE_PATH: /data/raastavaani.sqlite3
+      REPORTS_DIR: /data/reports
+      VOICE_PROVIDER: ${VOICE_PROVIDER:-auto}
+      BHASHINI_API_KEY: ${BHASHINI_API_KEY:-}
+      BHASHINI_USER_ID: ${BHASHINI_USER_ID:-}
+      BHASHINI_BASE_URL: ${BHASHINI_BASE_URL:-}
+      ENABLE_BROWSER_FALLBACK: ${ENABLE_BROWSER_FALLBACK:-true}
+      ENABLE_DEMO_MODE: ${ENABLE_DEMO_MODE:-true}
+    volumes:
+      - raastavaani-data:/data
+    ports:
+      - "8000:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 10s
+    restart: unless-stopped
+
+  frontend:
+    build:
+      context: ./frontend
+    depends_on:
+      backend:
+        condition: service_healthy
+    ports:
+      - "3000:80"
+    restart: unless-stopped
+
+volumes:
+  raastavaani-data:
